@@ -87,7 +87,7 @@ jobs:
         env:
           USER_ID: ${{ secrets.USER_ID }}
           SESSION: ${{ secrets.SESSION }}
-        #run: python app.py
+        run: python app.py
 
       - name: Stop node proxy
         if: ${{ always() }}
