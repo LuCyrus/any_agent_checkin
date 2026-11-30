@@ -74,7 +74,7 @@ jobs:
       - name: Install Python dependencies and Chromium
         working-directory: AnyRouter
         run: |
-          pip install requests playwright pynacl
+          pip install requests playwright
           playwright install --with-deps chromium
 
       - name: Start optional node proxy
@@ -86,6 +86,7 @@ jobs:
         working-directory: AnyRouter
         env:
           USER_ID: ${{ secrets.USER_ID }}
+          NEW_API_REFRESH: ${{ secrets.NEW_API_REFRESH }}
           SESSION: ${{ secrets.SESSION }}
         run: python app.py
 
