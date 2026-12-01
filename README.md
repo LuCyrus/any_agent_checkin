@@ -73,7 +73,7 @@ Agent Router 提交账号密码后，会访问受保护页面 `/console/topup`�
 
 新版 AnyRouter 前端先通过 `POST /api/user/auth/refresh` 用 Cookie 换取短期 Bearer 访问令牌，然后读取 `GET /api/user/checkin?month=YYYY-MM` 的当日状态；仅在 `stats.checked_in_today` 为 `false` 时才调用 `POST /api/user/checkin`。脚本会先检查当日状态，避免重复签到。
 
-使用 LinuxDo OAuth 正常登录 [AnyRouter](https://anyrouter.top)；不需要为自动签到设置站点密码。登录后在浏览器开发者工具 **Application / 应用程序 → Cookies → https://anyrouter.top** 中复制 `new_api_refresh` Cookie 的值，保存为 GitHub Secret `NEW_API_REFRESH`。复制 Cookie 的值本身，不要带 `new_api_refresh=` 前缀。脚本用它调用刷新接口并换取短期 Bearer 访问令牌；普通 `session` Cookie 不是它的替代品。该 Cookie 是登录凭据，勿提交、分享或写入日志。`USER_ID` 不再必需，账户由刷新响应识别；`SESSION` 仅保留旧配置兼容用途。
+使用 LinuxDo OAuth 正常登录 [AnyRouter](https://anyrouter.top)；不需要为自动签到设置站点密码。登录后打开站点控制台，等待页面完成认证刷新。在 Chrome 开发者工具 **Network（网络）** 中筛选 `auth/refresh`，确认 `POST /api/user/auth/refresh` 成功（HTTP 200）；然后进入 **Application（应用）→ Storage → Cookies → https://anyrouter.top**，找到 `new_api_refresh` 并复制 **Value**。这是 HttpOnly Cookie，`document.cookie` 不会显示它；若列表未更新，切回页面后重新选择该 Cookie 存储查看。将值保存为 GitHub Secret `NEW_API_REFRESH`，只复制值本身，不要带 `new_api_refresh=` 前缀。成功刷新可能更新 Cookie 值；若重新登录或刷新后要更新 Secret，请复制当时显示的最新值。该 Cookie 是登录凭据，勿写入 README、提交到仓库、分享或写入日志。普通 `session` Cookie 不是它的替代品。`USER_ID` 不再必需，账户由刷新响应识别；`SESSION` 仅保留旧配置兼容用途。
 
 如需设置本站密码，登录后打开 **安全与访问 → 登录与认证 → 设置密码**，按页面提示验证身份后填写并确认新密码。LinuxDO OAuth 密码与 AnyRouter 站点密码相互独立；忘记的原密码无法从 OAuth 登录中取回。
 
