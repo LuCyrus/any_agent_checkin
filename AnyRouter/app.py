@@ -7,8 +7,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from playwright.sync_api import sync_playwright
 
-# Current AnyRouter authentication uses the HttpOnly new_api_refresh cookie.
-# SESSION remains supported as a legacy cookie during migration.
+# Current LinuxDo-authenticated sessions use the HttpOnly session cookie.
+# NEW_API_REFRESH remains a fallback for older/manual configurations.
 NEW_API_REFRESH = os.getenv("NEW_API_REFRESH") or ""
 SESSION = os.getenv("SESSION") or ""
 USER_ID = os.getenv("USER_ID") or ""  # Optional legacy user id.
@@ -132,7 +132,8 @@ def refresh_auth(session: requests.Session, headers: dict) -> dict | None:
         or payload.get("success") is not True
         or not isinstance(bundle, dict)
     ):
-        log("ERROR", f"认证刷新失败: HTTP {response.status_code}; 请更新 NEW_API_REFRESH")
+        detail = response_message(payload) if isinstance(payload, dict) else "非 JSON 响应"
+        log("ERROR", f"认证刷新失败: HTTP {response.status_code}; {detail}")
         return None
 
     access_token = bundle.get("access_token")
@@ -283,7 +284,7 @@ def run_checkin():
     log("INFO", "=" * 50)
 
     if not NEW_API_REFRESH and not SESSION:
-        log("ERROR", "缺少认证 Cookie，请设置 NEW_API_REFRESH Secret")
+        log("ERROR", "缺少认证 Cookie，请设置 SESSION Secret")
         sys.exit(1)
 
     waf_cookies = get_waf_cookies()
@@ -293,12 +294,17 @@ def run_checkin():
         session.proxies.update({"http": PROXY_SERVER, "https": PROXY_SERVER})
 
     cookies = dict(waf_cookies)
-    if NEW_API_REFRESH:
+    # Current LinuxDo-authenticated browser sessions use the HttpOnly session
+    # cookie. Prefer it over a stale refresh-cookie secret when both exist.
+    if SESSION:
+        cookies["session"] = SESSION
+        cookies["new_api_has_session"] = "1"
+        log("INFO", "使用 SESSION Cookie 刷新认证")
+    elif NEW_API_REFRESH:
         cookies["new_api_refresh"] = NEW_API_REFRESH
         cookies["new_api_has_session"] = "1"
-    elif SESSION:
-        cookies["session"] = SESSION
-    if not NEW_API_REFRESH and USER_ID:
+        log("INFO", "使用 NEW_API_REFRESH Cookie 刷新认证")
+    if not SESSION and USER_ID:
         cookies["user_id"] = USER_ID
     for name, value in cookies.items():
         session.cookies.set(name, value, domain="anyrouter.top", path="/")
@@ -309,7 +315,7 @@ def run_checkin():
     if not bundle:
         send_telegram(
             f"❌ AnyRouter 登录失败\n⏱️ 时间: {now_str}\n"
-            "📝 原因: 认证 Cookie 已失效或 NEW_API_REFRESH 未正确设置"
+            "📝 原因: SESSION Cookie 已失效或未正确设置"
         )
         sys.exit(1)
 

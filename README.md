@@ -20,9 +20,9 @@ GitHub 定时任务可能延迟或漏跑，不保证准点执行；公开仓库�
 | 名称 | 必填 | 用途 |
 | --- | --- | --- |
 | `ACCOUNTS_JSON` | 是 | Agent Router 账号数组，格式见下文。 |
-| `NEW_API_REFRESH` | 是 | AnyRouter Cookie 中 `new_api_refresh` 的值，用于换取短期 Bearer 访问令牌。 |
+| `SESSION` | 是 | AnyRouter 登录后的 `session` Cookie；脚本用它刷新短期 Bearer 访问令牌。 |
+| `NEW_API_REFRESH` | 否 | 旧版/备用刷新 Cookie；提供 `SESSION` 时会优先使用 `SESSION`。 |
 | `USER_ID` | 否 | 旧版兼容项；新版会从认证响应识别账户。 |
-| `SESSION` | 否 | 旧版 `session` Cookie 兼容项；新版优先使用 `NEW_API_REFRESH`。 |
 | `TG_BOT_TOKEN` | 否 | Telegram Bot Token，与 `TG_CHAT_ID` 配对配置。 |
 | `TG_CHAT_ID` | 否 | 接收汇总的用户或群组 ID。 |
 | `PROXY_URL` | 否 | 全局代理节点分享链接，支持 VLESS、VMess、Trojan、Shadowsocks；见下文。 |
@@ -69,11 +69,11 @@ Agent Router 提交账号密码后，会访问受保护页面 `/console/topup`�
 
 本地已有无认证 HTTP 代理时，也可将环境变量 `PROXY_SERVER` 设置为其地址，再运行相应签到脚本。此变量用于连接可用的本地代理端口，不接受 VLESS 等分享链接。节点配置生成工具为 `python scripts/proxy_handler.py generate --output config.json`，从环境变量 `PROXY_URL` 读取链接；生成的配置含凭据，不要上传或分享。
 
-### AnyRouter refresh cookie
+### AnyRouter session cookie
 
 新版 AnyRouter 前端先通过 `POST /api/user/auth/refresh` 用 Cookie 换取短期 Bearer 访问令牌，然后读取 `GET /api/user/checkin?month=YYYY-MM` 的当日状态；仅在 `stats.checked_in_today` 为 `false` 时才调用 `POST /api/user/checkin`。脚本会先检查当日状态，避免重复签到。
 
-使用 LinuxDo OAuth 正常登录 [AnyRouter](https://anyrouter.top)；不需要为自动签到设置站点密码。登录后在浏览器开发者工具 **Application / 应用程序 → Cookies → https://anyrouter.top** 中复制 `new_api_refresh` Cookie 的值，保存为 GitHub Secret `NEW_API_REFRESH`。该 Cookie 是登录凭据，勿提交、分享或写入日志。`USER_ID` 不再必需，账户由刷新响应识别；旧版 `SESSION` 仅作为兼容输入。
+使用 LinuxDo OAuth 正常登录 [AnyRouter](https://anyrouter.top)；不需要为自动签到设置站点密码。登录后在浏览器开发者工具 **Application / 应用程序 → Cookies → https://anyrouter.top** 中复制 `session` Cookie 的值，保存为 GitHub Secret `SESSION`。脚本会同时设置前端会话标记，并用刷新接口换取短期 Bearer 访问令牌。该 Cookie 是登录凭据，勿提交、分享或写入日志。`USER_ID` 不再必需，账户由刷新响应识别；若 `SESSION` 未设置，脚本才尝试 `NEW_API_REFRESH` 备用值。
 
 如需设置本站密码，登录后打开 **安全与访问 → 登录与认证 → 设置密码**，按页面提示验证身份后填写并确认新密码。LinuxDO OAuth 密码与 AnyRouter 站点密码相互独立；忘记的原密码无法从 OAuth 登录中取回。
 
@@ -135,4 +135,4 @@ Linux 上可为 Playwright 安装命令添加 `--with-deps` 以安装系统依�
 
 公库仅保留签到运行、部署和使用说明所需文件。`.gitignore` 采用文件白名单；新增运行所需文件时须同步更新白名单，本地测试、开发资料和凭据不提交。
 
-Agent Router 当前不处理验证码、两步验证或人工确认；AnyRouter 使用 `NEW_API_REFRESH` Cookie（新版）或可选旧版 `SESSION`。站点页面、接口、WAF 或 GitHub 网络变化都可能影响运行；日志或任务失败时需结合 Actions 详情排查。
+Agent Router 当前不处理验证码、两步验证或人工确认；AnyRouter 当前使用 `SESSION` Cookie，`NEW_API_REFRESH` 仅作为备用输入。站点页面、接口、WAF 或 GitHub 网络变化都可能影响运行；日志或任务失败时需结合 Actions 详情排查。
