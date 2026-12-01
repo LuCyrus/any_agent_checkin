@@ -2,6 +2,15 @@ name: Daily Check-in
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Select which check-in jobs to run
+        type: choice
+        options:
+          - all
+          - anyrouter
+        default: all
+        required: true
   schedule:
     - cron: '7 0 * * *' # UTC 00:07 = Beijing time 08:07
 
@@ -15,6 +24,7 @@ concurrency:
 jobs:
   agent-router-login:
     name: Agent Router multi-account login
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target != 'anyrouter' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
