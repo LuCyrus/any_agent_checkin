@@ -296,9 +296,9 @@ def run_checkin():
     if NEW_API_REFRESH:
         cookies["new_api_refresh"] = NEW_API_REFRESH
         cookies["new_api_has_session"] = "1"
-    if SESSION:
+    elif SESSION:
         cookies["session"] = SESSION
-    if USER_ID:
+    if not NEW_API_REFRESH and USER_ID:
         cookies["user_id"] = USER_ID
     for name, value in cookies.items():
         session.cookies.set(name, value, domain="anyrouter.top", path="/")
