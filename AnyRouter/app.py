@@ -7,8 +7,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from playwright.sync_api import sync_playwright
 
-# Current LinuxDo-authenticated sessions use the HttpOnly session cookie.
-# NEW_API_REFRESH remains a fallback for older/manual configurations.
+# The frontend refresh endpoint exchanges this cookie for a short-lived token.
+# SESSION is retained only for installations that still use the legacy cookie.
 NEW_API_REFRESH = os.getenv("NEW_API_REFRESH") or ""
 SESSION = os.getenv("SESSION") or ""
 USER_ID = os.getenv("USER_ID") or ""  # Optional legacy user id.
@@ -284,7 +284,7 @@ def run_checkin():
     log("INFO", "=" * 50)
 
     if not NEW_API_REFRESH and not SESSION:
-        log("ERROR", "缺少认证 Cookie，请设置 SESSION Secret")
+        log("ERROR", "缺少认证 Cookie，请设置 NEW_API_REFRESH Secret")
         sys.exit(1)
 
     waf_cookies = get_waf_cookies()
@@ -294,17 +294,17 @@ def run_checkin():
         session.proxies.update({"http": PROXY_SERVER, "https": PROXY_SERVER})
 
     cookies = dict(waf_cookies)
-    # Current LinuxDo-authenticated browser sessions use the HttpOnly session
-    # cookie. Prefer it over a stale refresh-cookie secret when both exist.
-    if SESSION:
-        cookies["session"] = SESSION
-        cookies["new_api_has_session"] = "1"
-        log("INFO", "使用 SESSION Cookie 刷新认证")
-    elif NEW_API_REFRESH:
+    # The refresh endpoint expects new_api_refresh. Keep SESSION as a legacy
+    # fallback only; a browser session cookie is not interchangeable with it.
+    if NEW_API_REFRESH:
         cookies["new_api_refresh"] = NEW_API_REFRESH
         cookies["new_api_has_session"] = "1"
         log("INFO", "使用 NEW_API_REFRESH Cookie 刷新认证")
-    if not SESSION and USER_ID:
+    elif SESSION:
+        cookies["session"] = SESSION
+        cookies["new_api_has_session"] = "1"
+        log("INFO", "使用 SESSION Cookie 兼容认证")
+    if not NEW_API_REFRESH and USER_ID:
         cookies["user_id"] = USER_ID
     for name, value in cookies.items():
         session.cookies.set(name, value, domain="anyrouter.top", path="/")
@@ -315,7 +315,7 @@ def run_checkin():
     if not bundle:
         send_telegram(
             f"❌ AnyRouter 登录失败\n⏱️ 时间: {now_str}\n"
-            "📝 原因: SESSION Cookie 已失效或未正确设置"
+            "📝 原因: 认证 Cookie 被 AnyRouter 拒绝；请确认 NEW_API_REFRESH 是当前 new_api_refresh Cookie 值"
         )
         sys.exit(1)
 
