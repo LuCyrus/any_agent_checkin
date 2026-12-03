@@ -2,16 +2,20 @@
 
 import os
 import sys
+import argparse
+import base64
+import hashlib
+import json
+import tempfile
 import requests
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
+from cryptography.fernet import Fernet
 from playwright.sync_api import sync_playwright
 
-# The frontend refresh endpoint exchanges this cookie for a short-lived token.
-# SESSION is retained only for installations that still use the legacy cookie.
-NEW_API_REFRESH = os.getenv("NEW_API_REFRESH") or ""
-SESSION = os.getenv("SESSION") or ""
-USER_ID = os.getenv("USER_ID") or ""  # Optional legacy user id.
+NEW_API_REFRESH = (os.getenv("NEW_API_REFRESH") or "").strip()
+AUTH_STATE_FILE = os.getenv("AUTH_STATE_FILE") or ""
 TG_BOT_TOKEN = os.getenv("TG_BOT_TOKEN") or ""
 TG_CHAT_ID = os.getenv("TG_CHAT_ID") or ""
 PROXY_SERVER = (os.getenv("PROXY_SERVER") or "").strip()
@@ -20,11 +24,70 @@ SITE_URL = "https://anyrouter.top"
 QUOTA_PER_DOLLAR = 500000
 WAF_COOKIE_NAMES = ["acw_tc", "cdn_sec_tc", "acw_sc__v2"]
 BEIJING = ZoneInfo("Asia/Shanghai")
+REFRESH_COOKIE_PATH = "/api/user/auth"
 
 
 def log(level: str, msg: str):
     ts = datetime.now().strftime("%H:%M:%S")
     print(f"[{ts}] [{level}] {msg}", flush=True)
+
+
+def write_action_output(name: str, value: str):
+    output_path = os.getenv("GITHUB_OUTPUT")
+    if output_path:
+        with open(output_path, "a", encoding="utf-8") as output:
+            output.write(f"{name}={value}\n")
+
+
+def auth_state_cipher() -> Fernet:
+    key = hashlib.sha256(b"anyrouter-auth-state-key-v1\0" + NEW_API_REFRESH.encode()).digest()
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
+def prepare_auth_state():
+    if not NEW_API_REFRESH:
+        raise ValueError("缺少 NEW_API_REFRESH")
+    cache_id = hashlib.sha256(b"anyrouter-auth-state-cache-v1\0" + NEW_API_REFRESH.encode()).hexdigest()
+    write_action_output("cache-prefix", f"anyrouter-auth-v1-{cache_id}-")
+
+
+def load_refresh_cookie() -> str:
+    if not NEW_API_REFRESH or any(character in NEW_API_REFRESH for character in "\r\n;=\"' "):
+        raise ValueError("NEW_API_REFRESH 必须是 Cookie 的纯值")
+    if not AUTH_STATE_FILE or not Path(AUTH_STATE_FILE).exists():
+        log("INFO", "使用 NEW_API_REFRESH 初始化认证")
+        return NEW_API_REFRESH
+
+    payload = json.loads(auth_state_cipher().decrypt(Path(AUTH_STATE_FILE).read_bytes()))
+    cookie = payload.get("refresh_cookie") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict) or payload.get("version") != 1 or not isinstance(cookie, str) or not cookie:
+        raise ValueError("认证缓存格式无效")
+    log("INFO", "使用加密缓存中的最新刷新 Cookie")
+    return cookie
+
+
+def save_refresh_cookie(session: requests.Session):
+    if not AUTH_STATE_FILE:
+        log("WARN", "未配置 AUTH_STATE_FILE，本次轮换后的 Cookie 不会在下次运行中保留")
+        return
+    cookie = session.cookies.get("new_api_refresh", domain="anyrouter.top", path=REFRESH_COOKIE_PATH)
+    if not isinstance(cookie, str) or not cookie:
+        raise ValueError("刷新响应未保留有效的 new_api_refresh Cookie")
+    encrypted = auth_state_cipher().encrypt(json.dumps({"version": 1, "refresh_cookie": cookie}).encode())
+    state_path = Path(AUTH_STATE_FILE)
+    state_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=state_path.parent, delete=False) as output:
+            temporary_path = Path(output.name)
+            output.write(encrypted)
+        temporary_path.chmod(0o600)
+        temporary_path.replace(state_path)
+    finally:
+        if temporary_path:
+            temporary_path.unlink(missing_ok=True)
+    write_action_output("auth-state-saved", "true")
+    log("INFO", "已加密保存轮换后的刷新 Cookie")
 
 
 def send_telegram(message: str) -> bool:
@@ -105,6 +168,8 @@ def build_headers() -> dict:
         "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
         "Referer": f"{SITE_URL}/profile",
         "Origin": SITE_URL,
+        "Content-Type": "application/json",
+        "Cache-Control": "no-cache, no-store",
     }
 
 
@@ -113,12 +178,15 @@ def refresh_auth(session: requests.Session, headers: dict) -> dict | None:
     try:
         response = session.post(
             f"{SITE_URL}/api/user/auth/refresh",
-            headers=headers,
+            headers={name: value for name, value in headers.items() if name != "Authorization"},
             timeout=30,
         )
     except requests.RequestException as exc:
         log("ERROR", f"认证刷新请求失败: {type(exc).__name__}")
         return None
+
+    if response.status_code == 200:
+        save_refresh_cookie(session)
 
     try:
         payload = response.json()
@@ -134,6 +202,8 @@ def refresh_auth(session: requests.Session, headers: dict) -> dict | None:
     ):
         detail = response_message(payload) if isinstance(payload, dict) else "非 JSON 响应"
         log("ERROR", f"认证刷新失败: HTTP {response.status_code}; {detail}")
+        if response.status_code == 401:
+            log("ERROR", "刷新凭据已过期、被撤销或已轮换；请重新登录获取新凭据，不要重放旧 Cookie")
         return None
 
     access_token = bundle.get("access_token")
@@ -283,8 +353,14 @@ def run_checkin():
     log("INFO", f"北京时间: {now_str}")
     log("INFO", "=" * 50)
 
-    if not NEW_API_REFRESH and not SESSION:
+    if not NEW_API_REFRESH:
         log("ERROR", "缺少认证 Cookie，请设置 NEW_API_REFRESH Secret")
+        sys.exit(1)
+
+    try:
+        refresh_cookie = load_refresh_cookie()
+    except Exception as exc:
+        log("ERROR", f"读取认证状态失败: {type(exc).__name__}；请用新登录的 NEW_API_REFRESH 重新初始化")
         sys.exit(1)
 
     waf_cookies = get_waf_cookies()
@@ -294,21 +370,11 @@ def run_checkin():
         session.proxies.update({"http": PROXY_SERVER, "https": PROXY_SERVER})
 
     cookies = dict(waf_cookies)
-    # The refresh endpoint expects new_api_refresh. Keep SESSION as a legacy
-    # fallback only; a browser session cookie is not interchangeable with it.
-    if NEW_API_REFRESH:
-        cookies["new_api_refresh"] = NEW_API_REFRESH
-        cookies["new_api_has_session"] = "1"
-        log("INFO", "使用 NEW_API_REFRESH Cookie 刷新认证")
-    elif SESSION:
-        cookies["session"] = SESSION
-        cookies["new_api_has_session"] = "1"
-        log("INFO", "使用 SESSION Cookie 兼容认证")
-    if not NEW_API_REFRESH and USER_ID:
-        cookies["user_id"] = USER_ID
+    cookies["new_api_has_session"] = "1"
     for name, value in cookies.items():
         session.cookies.set(name, value, domain="anyrouter.top", path="/")
-    log("INFO", f"已设置 {len(cookies)} 个 Cookie")
+    session.cookies.set("new_api_refresh", refresh_cookie, domain="anyrouter.top", path=REFRESH_COOKIE_PATH)
+    log("INFO", f"已设置 {len(cookies) + 1} 个 Cookie")
 
     headers = build_headers()
     bundle = refresh_auth(session, headers)
@@ -358,11 +424,17 @@ def main():
         error = type(exc).__name__
         log("ERROR", f"脚本执行出错: {error}")
         send_telegram(
-            f"❌ AnyRouter 脚本异常\n👤 账户: {USER_ID or '未配置'}\n"
+            f"❌ AnyRouter 脚本异常\n"
             f"⏱️ 时间: {datetime.now(BEIJING).strftime('%Y-%m-%d %H:%M:%S')}\n📝 错误: {error}"
         )
         sys.exit(1)
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--prepare-state", action="store_true")
+    options = parser.parse_args()
+    if options.prepare_state:
+        prepare_auth_state()
+    else:
+        main()

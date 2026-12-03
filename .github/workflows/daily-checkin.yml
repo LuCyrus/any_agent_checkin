@@ -84,8 +84,21 @@ jobs:
       - name: Install Python dependencies and Chromium
         working-directory: AnyRouter
         run: |
-          pip install requests playwright
+          pip install requests playwright cryptography
           playwright install --with-deps chromium
+
+      - name: Prepare encrypted auth cache
+        id: auth-state
+        env:
+          NEW_API_REFRESH: ${{ secrets.NEW_API_REFRESH }}
+        run: python AnyRouter/app.py --prepare-state
+
+      - name: Restore encrypted auth state
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/anyrouter-auth/session.enc
+          key: ${{ steps.auth-state.outputs.cache-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ steps.auth-state.outputs.cache-prefix }}
 
       - name: Start optional node proxy
         env:
@@ -93,12 +106,19 @@ jobs:
         run: python3 scripts/proxy_handler.py start
 
       - name: Run check-in script
+        id: checkin
         working-directory: AnyRouter
         env:
-          USER_ID: ${{ secrets.USER_ID }}
           NEW_API_REFRESH: ${{ secrets.NEW_API_REFRESH }}
-          SESSION: ${{ secrets.SESSION }}
+          AUTH_STATE_FILE: ${{ runner.temp }}/anyrouter-auth/session.enc
         run: python app.py
+
+      - name: Save rotated encrypted auth state
+        if: ${{ always() && steps.checkin.outputs.auth-state-saved == 'true' }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/anyrouter-auth/session.enc
+          key: ${{ steps.auth-state.outputs.cache-prefix }}${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Stop node proxy
         if: ${{ always() }}

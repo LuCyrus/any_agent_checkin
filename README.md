@@ -20,9 +20,7 @@ GitHub 定时任务可能延迟或漏跑，不保证准点执行；公开仓库�
 | 名称 | 必填 | 用途 |
 | --- | --- | --- |
 | `ACCOUNTS_JSON` | 是 | Agent Router 账号数组，格式见下文。 |
-| `NEW_API_REFRESH` | 是 | AnyRouter 的 `new_api_refresh` Cookie 值，用于换取短期 Bearer 访问令牌。 |
-| `SESSION` | 否 | 旧版 `session` Cookie 兼容项；仅在未设置 `NEW_API_REFRESH` 时尝试。 |
-| `USER_ID` | 否 | 旧版兼容项；新版会从认证响应识别账户。 |
+| `NEW_API_REFRESH` | 是 | AnyRouter 的 `new_api_refresh` Cookie 初始值，用于首次认证和加密后续轮换状态。 |
 | `TG_BOT_TOKEN` | 否 | Telegram Bot Token，与 `TG_CHAT_ID` 配对配置。 |
 | `TG_CHAT_ID` | 否 | 接收汇总的用户或群组 ID。 |
 | `PROXY_URL` | 否 | 全局代理节点分享链接，支持 VLESS、VMess、Trojan、Shadowsocks；见下文。 |
@@ -73,7 +71,16 @@ Agent Router 提交账号密码后，会访问受保护页面 `/console/topup`�
 
 新版 AnyRouter 前端先通过 `POST /api/user/auth/refresh` 用 Cookie 换取短期 Bearer 访问令牌，然后读取 `GET /api/user/checkin?month=YYYY-MM` 的当日状态；仅在 `stats.checked_in_today` 为 `false` 时才调用 `POST /api/user/checkin`。脚本会先检查当日状态，避免重复签到。
 
-使用 LinuxDo OAuth 正常登录 [AnyRouter](https://anyrouter.top)；不需要为自动签到设置站点密码。登录后打开站点控制台，等待页面完成认证刷新。在 Chrome 开发者工具 **Network（网络）** 中筛选 `auth/refresh`，确认 `POST /api/user/auth/refresh` 成功（HTTP 200）；然后进入 **Application（应用）→ Storage → Cookies → https://anyrouter.top**，找到 `new_api_refresh` 并复制 **Value**。这是 HttpOnly Cookie，`document.cookie` 不会显示它；若列表未更新，切回页面后重新选择该 Cookie 存储查看。将值保存为 GitHub Secret `NEW_API_REFRESH`，只复制值本身，不要带 `new_api_refresh=` 前缀。成功刷新可能更新 Cookie 值；若重新登录或刷新后要更新 Secret，请复制当时显示的最新值。该 Cookie 是登录凭据，勿写入 README、提交到仓库、分享或写入日志。普通 `session` Cookie 不是它的替代品。`USER_ID` 不再必需，账户由刷新响应识别；`SESSION` 仅保留旧配置兼容用途。
+使用 LinuxDo OAuth 正常登录 [AnyRouter](https://anyrouter.top)；不需要为自动签到设置站点密码。
+
+1. 打开 Chrome 开发者工具 **Network（网络）**，进入站点控制台，确认 `POST /api/user/auth/refresh` 返回 HTTP 200。
+2. 进入 **Application（应用）→ Storage → Cookies → https://anyrouter.top**，清除列表筛选条件，找到路径为 `/api/user/auth` 的 `new_api_refresh`，复制 **Value**。这是 HttpOnly Cookie，`document.cookie` 不会显示它；也可查看成功刷新请求的 **Cookies → Response Cookies**。
+3. 将纯值保存为 GitHub Secret `NEW_API_REFRESH`，不要带名称、引号或 `new_api_refresh=` 前缀。普通 `session` 和 `new_api_has_session=1` 均不能替代它；脚本不再读取 `SESSION`、`USER_ID`，这两个旧 Secret 可删除。
+4. 复制后关闭使用这一登录会话的 AnyRouter 标签页，再运行工作流。建议使用单独的浏览器配置创建自动签到专用登录会话；同一会话在浏览器继续刷新，会与 Actions 争用轮换凭据。
+
+刷新成功会轮换 Cookie，静态 Secret 不足以供每天重复使用。工作流用 Secret 派生的密钥加密最新 Cookie，存入 Actions cache；下次优先恢复缓存，并在每次刷新后立即保存新状态。即使后续签到失败，也会尝试保存已轮换的认证状态。缓存只含密文，凭据不写入 README、Git、日志或普通 artifact；无需额外 GitHub 写入令牌。更新 `NEW_API_REFRESH` 会使用新的缓存命名空间。
+
+缓存可能被 GitHub 淘汰，缓存保存失败、会话被撤销或浏览器争用也可能导致 401。此时重新登录并更新 `NEW_API_REFRESH` 初始化；不要反复重放旧值。轮换不会保证会话永久有效，也不能代替网站要求的人机验证。
 
 如需设置本站密码，登录后打开 **安全与访问 → 登录与认证 → 设置密码**，按页面提示验证身份后填写并确认新密码。LinuxDO OAuth 密码与 AnyRouter 站点密码相互独立；忘记的原密码无法从 OAuth 登录中取回。
 
@@ -117,13 +124,15 @@ Cookie 失效、撤销或网站要求 Turnstile 人机验证时，签到会失�
 npm --prefix agentrouter ci
 npm --prefix agentrouter run check
 npm --prefix agentrouter exec -- playwright install chromium
-python -m pip install requests playwright
+python -m pip install requests playwright cryptography
 python -m playwright install chromium
 npm --prefix agentrouter run login
 python AnyRouter/app.py
 ```
 
 Linux 上可为 Playwright 安装命令添加 `--with-deps` 以安装系统依赖。本地真实运行会访问对应站点；AnyRouter 单独运行时仍支持自身的 Telegram 通知。
+
+本地运行 AnyRouter 时，还需将 `AUTH_STATE_FILE` 设置为项目外的私有文件路径（例如 `D:/private/anyrouter/session.enc`），并在后续运行中保留该文件和同一个 `NEW_API_REFRESH`。该文件仅保存加密状态；缺失时会重新使用 Secret 初始值，已经轮换的旧值可能被站点拒绝。
 
 ## 项目结构与限制
 
@@ -135,4 +144,4 @@ Linux 上可为 Playwright 安装命令添加 `--with-deps` 以安装系统依�
 
 公库仅保留签到运行、部署和使用说明所需文件。`.gitignore` 采用文件白名单；新增运行所需文件时须同步更新白名单，本地测试、开发资料和凭据不提交。
 
-Agent Router 当前不处理验证码、两步验证或人工确认；AnyRouter 使用 `NEW_API_REFRESH` Cookie，`SESSION` 仅作为旧配置兼容输入。站点页面、接口、WAF 或 GitHub 网络变化都可能影响运行；日志或任务失败时需结合 Actions 详情排查。
+Agent Router 当前不处理验证码、两步验证或人工确认；AnyRouter 使用 `NEW_API_REFRESH` 初始化并在加密缓存中续用轮换凭据。站点页面、接口、WAF 或 GitHub 网络变化都可能影响运行；日志或任务失败时需结合 Actions 详情排查。
