@@ -91,14 +91,14 @@ Cookie 失效、撤销或网站要求 Turnstile 人机验证时，签到会失�
 
 <!-- checkin-results:start -->
 
-北京时间：2026-12-03 05:24:49 (UTC+8)
+北京时间：2026-12-03 08:49:12 (UTC+8)
 
 | 服务 | 状态 |
 | --- | --- |
-| Agent Router | 失败 (`failure`) |
+| Agent Router | 成功 (`success`) |
 | AnyRouter | 失败 (`failure`) |
 
-[查看本次运行](https://github.com/zzdccww/any_agent_checkin/actions/runs/46973932170)
+[查看本次运行](https://github.com/zzdccww/any_agent_checkin/actions/runs/47006279470)
 
 <!-- checkin-results:end -->
 
