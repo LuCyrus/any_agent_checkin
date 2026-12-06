@@ -90,10 +90,12 @@ jobs:
       - name: Prepare encrypted auth cache
         id: auth-state
         env:
+          ANYROUTER_ACCESS_TOKEN: ${{ secrets.ANYROUTER_ACCESS_TOKEN }}
           NEW_API_REFRESH: ${{ secrets.NEW_API_REFRESH }}
         run: python AnyRouter/app.py --prepare-state
 
       - name: Restore encrypted auth state
+        if: ${{ steps.auth-state.outputs.use-cache == 'true' }}
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/anyrouter-auth/session.enc
@@ -109,12 +111,13 @@ jobs:
         id: checkin
         working-directory: AnyRouter
         env:
+          ANYROUTER_ACCESS_TOKEN: ${{ secrets.ANYROUTER_ACCESS_TOKEN }}
           NEW_API_REFRESH: ${{ secrets.NEW_API_REFRESH }}
           AUTH_STATE_FILE: ${{ runner.temp }}/anyrouter-auth/session.enc
         run: python app.py
 
       - name: Save rotated encrypted auth state
-        if: ${{ always() && steps.checkin.outputs.auth-state-saved == 'true' }}
+        if: ${{ always() && steps.auth-state.outputs.use-cache == 'true' && steps.checkin.outputs.auth-state-saved == 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/anyrouter-auth/session.enc
