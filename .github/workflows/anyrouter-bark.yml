@@ -1,0 +1,113 @@
+name: AnyRouter Bark
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7 2 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-checkin-record
+  cancel-in-progress: false
+
+jobs:
+  checkin:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 9ac71ba32ea68ae6f2441d8f13099365d0ca8b5a
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          python -m pip install requests playwright cryptography
+          python -m playwright install --with-deps chromium
+
+      - name: Check in and prepare private result
+        shell: python
+        env:
+          ANYROUTER_ACCESS_TOKEN: ${{ secrets.ANYROUTER_ACCESS_TOKEN }}
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          from decimal import Decimal
+          from pathlib import Path
+
+          # Capture the existing script's private output; only write the approved fields.
+          proc = subprocess.run(
+              [sys.executable, "AnyRouter/app.py"], capture_output=True,
+              text=True, encoding="utf-8", errors="replace",
+          )
+          log = proc.stdout
+          award = re.search(r"\[INFO\] 签到成功，获得额度: (\d+)\s*$", log, re.MULTILINE)
+          balance = re.search(r"\[INFO\] 签到后余额: (-?\d+(?:\.\d+)?)\$\s*$", log, re.MULTILINE)
+          if proc.returncode:
+              title = "AnyRouter 签到未完成"
+              body = "请查看站内签到记录和令牌有效期。"
+          elif "[INFO] 今日已签到" in log:
+              title = "AnyRouter 今日已签到"
+              body = "本次没有重复领取奖励。"
+          else:
+              title = "AnyRouter 签到成功"
+              body = (f"本次奖励 +${Decimal(award[1]) / 500000:,.2f}"
+                      if award else "网站已确认签到，奖励金额未返回。")
+          if balance:
+              body += f"\n剩余额度 ${Decimal(balance[1]):,.2f}"
+          elif not proc.returncode:
+              body += "\n余额未取得，请检查个人资料的查看权限。"
+          result = Path(os.environ["RUNNER_TEMP"]) / "anyrouter-bark.json"
+          result.write_text(json.dumps({"title": title, "body": body}), encoding="utf-8")
+          print(title)
+          sys.exit(proc.returncode)
+
+      - name: Send Bark notification
+        if: ${{ !cancelled() }}
+        shell: python
+        env:
+          BARK_KEY: ${{ secrets.BARK_KEY }}
+          BARK_SERVER: ${{ secrets.BARK_SERVER }}
+        run: |
+          import json
+          import os
+          import sys
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import urlsplit
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          key = os.environ["BARK_KEY"].strip()
+          server = os.environ["BARK_SERVER"].strip().rstrip("/") or "https://api.day.app"
+          address = urlsplit(server)
+          if not key or address.scheme != "https" or not address.hostname or address.username or address.password or address.query or address.fragment:
+              sys.exit("请检查 BARK_KEY 和 Bark HTTPS 服务地址。")
+          result = Path(os.environ["RUNNER_TEMP"]) / "anyrouter-bark.json"
+          payload = json.loads(result.read_text(encoding="utf-8")) if result.exists() else {
+              "title": "AnyRouter 未完成运行", "body": "签到任务未生成结果，请查看 GitHub Actions。"
+          }
+          payload.update(device_key=key, group="AnyRouter")
+          req = Request(server + "/push", data=json.dumps(payload).encode(),
+                        headers={"Content-Type": "application/json"}, method="POST")
+          try:
+              with build_opener(NoRedirect()).open(req, timeout=20) as response:
+                  accepted = json.load(response).get("code") == 200
+          except (HTTPError, URLError, OSError, ValueError):
+              accepted = False
+          finally:
+              result.unlink(missing_ok=True)
+          if not accepted:
+              sys.exit("Bark 推送未获确认，请检查 Bark 配置。")
+          print("Bark 已接受推送。")
+
