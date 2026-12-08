@@ -3,7 +3,7 @@ name: AnyRouter Bark
 on:
   workflow_dispatch:
   schedule:
-    - cron: '0 4,7 * * *'
+    - cron: '17 4,7 * * *'
 
 permissions:
   contents: read
